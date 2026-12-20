@@ -1,0 +1,114 @@
+{
+  "format": "oberon.bar/1",
+  "promises": [
+    {
+      "id": "COUNTER",
+      "statement": "Counters reject negative increments without mutation.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "negative"
+      ]
+    },
+    {
+      "id": "HISTOGRAM",
+      "statement": "Weighted histograms use disjoint inclusive bounds and checked arithmetic.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "boundary",
+        "weighted-sum"
+      ]
+    },
+    {
+      "id": "IDENTITY",
+      "statement": "Stale and divergent registry identities are rejected.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "serial"
+      ]
+    },
+    {
+      "id": "GAUGE",
+      "statement": "Gauges retain signed values in snapshots.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "gauge"
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "id": "self",
+      "package": "tests",
+      "profiles": [
+        "debug",
+        "optimized",
+        "heap-free"
+      ]
+    }
+  ],
+  "faults": [
+    {
+      "id": "negative",
+      "file": "src/Metrics.ob",
+      "client": "self",
+      "old": "amount < 0",
+      "new": "amount < -1",
+      "caught": {
+        "at": "ASSERT(M.Add(r, c, -1) = M.Invalid)"
+      }
+    },
+    {
+      "id": "boundary",
+      "file": "src/Metrics.ob",
+      "client": "self",
+      "old": "value > r.entries[id.slot].bounds[i]",
+      "new": "value >= r.entries[id.slot].bounds[i]",
+      "caught": {
+        "at": "ASSERT(M.Bucket(old, h, 0, v) = M.Ok); ASSERT(v = 2)"
+      }
+    },
+    {
+      "id": "serial",
+      "file": "src/Metrics.ob",
+      "client": "self",
+      "old": "r.entries[id.slot].serial = id.serial",
+      "new": "TRUE",
+      "caught": {
+        "at": "ASSERT(M.Add(fork, x, 1) = M.Invalid)"
+      }
+    },
+    {
+      "id": "gauge",
+      "file": "src/Metrics.ob",
+      "client": "self",
+      "old": "r.entries[id.slot].value := value; status := Ok",
+      "new": "r.entries[id.slot].value := 0; status := Ok",
+      "caught": {
+        "at": "ASSERT(M.Value(s, g, v) = M.Ok); ASSERT(v = -9)"
+      }
+    },
+    {
+      "id": "weighted-sum",
+      "file": "src/Metrics.ob",
+      "client": "self",
+      "old": "Math.Add(r.entries[id.slot].sum, product, sum)",
+      "new": "Math.Add(r.entries[id.slot].sum, value, sum)",
+      "caught": {
+        "at": "ASSERT(sum = 20)"
+      }
+    }
+  ],
+  "example": {
+    "package": "examples",
+    "main": "examples/Main.ob",
+    "profile": "heap-free"
+  }
+}

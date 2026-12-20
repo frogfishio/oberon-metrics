@@ -1,0 +1,143 @@
+MODULE Metrics;
+IMPORT Math;
+
+CONST
+  Ok* = 0; Invalid* = 1; Full* = 2; Conflict* = 3; Overflow* = 4;
+  MaxInstruments* = 32; MaxName* = 64; MaxBounds* = 16;
+  Count* = 1; Bytes* = 2; Nanoseconds* = 3;
+  CounterKind* = 1; GaugeKind* = 2; HistogramKind* = 3;
+
+TYPE
+  Id* = RECORD generation, slot, serial: INTEGER END;
+  Entry = RECORD
+    name: ARRAY MaxName OF BYTE;
+    kind, unit, boundCount, value, observations, sum, serial, nameLength: INTEGER;
+    bounds: ARRAY MaxBounds OF INTEGER;
+    buckets: ARRAY MaxBounds+1 OF INTEGER
+  END;
+  Entries = ARRAY MaxInstruments OF Entry;
+  Registry* = RECORD generation, limit, used: INTEGER; entries: Entries END;
+  Sample* = RECORD generation, used: INTEGER; entries: Entries END;
+
+VAR generation, serial: INTEGER;
+
+(* Registry assignment copies all data and IDs: the result is a fork of the
+   same lineage, not an independent Init. This module is single-owner. *)
+PROCEDURE Init*(VAR r: Registry; capacity: INTEGER): INTEGER;
+VAR fresh: Registry; status: INTEGER;
+BEGIN
+  IF (capacity < 0) OR (capacity > MaxInstruments) THEN status := Invalid
+  ELSIF generation = Math.MaxInt THEN status := Overflow
+  ELSE INC(generation); r := fresh; r.generation := generation; r.limit := capacity; status := Ok END;
+  RETURN status
+END Init;
+
+PROCEDURE SameName(e: Entry; name: ARRAY OF BYTE; nameLength: INTEGER): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := e.nameLength = nameLength;
+  IF same THEN FOR i := 0 TO nameLength-1 DO IF e.name[i] # name[i] THEN same := FALSE END END END;
+  RETURN same
+END SameName;
+
+PROCEDURE Register(VAR r: Registry; name: ARRAY OF BYTE; nameLength, unit, kind: INTEGER; bounds: ARRAY OF INTEGER; count: INTEGER; VAR id: Id): INTEGER;
+VAR i, n, found, status: INTEGER; same: BOOLEAN; entry: Entry;
+BEGIN
+  n := nameLength; status := Ok;
+  IF (r.generation = 0) OR (n <= 0) OR (n > MaxName) OR (n > LEN(name)) OR (unit < Count) OR (unit > Nanoseconds) OR (count < 0) OR (count > MaxBounds) OR (count > LEN(bounds)) THEN status := Invalid
+  ELSE
+    FOR i := 0 TO n-1 DO IF (name[i] < 32) OR (name[i] > 126) THEN status := Invalid END END;
+    FOR i := 1 TO count-1 DO IF bounds[i-1] >= bounds[i] THEN status := Invalid END END;
+    found := -1;
+    FOR i := 0 TO r.used-1 DO IF SameName(r.entries[i], name, n) THEN found := i END END;
+    IF (status = Ok) & (found >= 0) THEN
+      same := (r.entries[found].kind = kind) & (r.entries[found].unit = unit) & (r.entries[found].boundCount = count);
+      FOR i := 0 TO count-1 DO IF r.entries[found].bounds[i] # bounds[i] THEN same := FALSE END END;
+      IF ~same THEN status := Conflict END
+    ELSIF status = Ok THEN
+      IF r.used = r.limit THEN status := Full
+      ELSIF serial = Math.MaxInt THEN status := Overflow
+      ELSE
+        INC(serial); entry.serial := serial; entry.nameLength := n;
+        FOR i := 0 TO n-1 DO entry.name[i] := name[i] END;
+        entry.kind := kind; entry.unit := unit; entry.boundCount := count;
+        FOR i := 0 TO count-1 DO entry.bounds[i] := bounds[i] END;
+        found := r.used; r.entries[found] := entry; INC(r.used)
+      END
+    END;
+    IF status = Ok THEN id.generation := r.generation; id.slot := found; id.serial := r.entries[found].serial END
+  END;
+  RETURN status
+END Register;
+
+PROCEDURE Counter*(VAR r: Registry; name: ARRAY OF BYTE; nameLength, unit: INTEGER; VAR id: Id): INTEGER;
+VAR bounds: ARRAY 1 OF INTEGER;
+BEGIN RETURN Register(r, name, nameLength, unit, CounterKind, bounds, 0, id) END Counter;
+PROCEDURE Gauge*(VAR r: Registry; name: ARRAY OF BYTE; nameLength, unit: INTEGER; VAR id: Id): INTEGER;
+VAR bounds: ARRAY 1 OF INTEGER;
+BEGIN RETURN Register(r, name, nameLength, unit, GaugeKind, bounds, 0, id) END Gauge;
+PROCEDURE Histogram*(VAR r: Registry; name: ARRAY OF BYTE; nameLength, unit: INTEGER; bounds: ARRAY OF INTEGER; count: INTEGER; VAR id: Id): INTEGER;
+BEGIN RETURN Register(r, name, nameLength, unit, HistogramKind, bounds, count, id) END Histogram;
+
+PROCEDURE Valid(VAR r: Registry; id: Id; kind: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (r.generation # 0) & (id.generation = r.generation) & (id.slot >= 0) & (id.slot < r.used);
+  IF ok THEN ok := (r.entries[id.slot].kind = kind) & (r.entries[id.slot].serial = id.serial) END;
+  RETURN ok
+END Valid;
+PROCEDURE Add*(VAR r: Registry; id: Id; amount: INTEGER): INTEGER;
+VAR v, status: INTEGER;
+BEGIN
+  IF ~Valid(r, id, CounterKind) OR (amount < 0) THEN status := Invalid
+  ELSIF ~Math.Add(r.entries[id.slot].value, amount, v) THEN status := Overflow
+  ELSE r.entries[id.slot].value := v; status := Ok END;
+  RETURN status
+END Add;
+PROCEDURE Set*(VAR r: Registry; id: Id; value: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN IF ~Valid(r, id, GaugeKind) THEN status := Invalid ELSE r.entries[id.slot].value := value; status := Ok END; RETURN status END Set;
+PROCEDURE ObserveWeighted*(VAR r: Registry; id: Id; value, weight: INTEGER): INTEGER;
+VAR i, count, sum, bucket, product, status: INTEGER;
+BEGIN
+  IF ~Valid(r, id, HistogramKind) OR (weight <= 0) THEN status := Invalid
+  ELSE
+    i := 0; WHILE (i < r.entries[id.slot].boundCount) & (value > r.entries[id.slot].bounds[i]) DO INC(i) END;
+    IF ~Math.Multiply(value, weight, product) THEN status := Overflow
+    ELSIF ~Math.Add(r.entries[id.slot].sum, product, sum) THEN status := Overflow
+    ELSIF ~Math.Add(r.entries[id.slot].observations, weight, count) THEN status := Overflow
+    ELSIF ~Math.Add(r.entries[id.slot].buckets[i], weight, bucket) THEN status := Overflow
+    ELSE r.entries[id.slot].sum := sum; r.entries[id.slot].observations := count; r.entries[id.slot].buckets[i] := bucket; status := Ok END
+  END;
+  RETURN status
+END ObserveWeighted;
+PROCEDURE Observe*(VAR r: Registry; id: Id; value: INTEGER): INTEGER;
+BEGIN RETURN ObserveWeighted(r, id, value, 1) END Observe;
+PROCEDURE Snapshot*(r: Registry; VAR s: Sample): INTEGER;
+VAR status: INTEGER;
+BEGIN IF r.generation = 0 THEN status := Invalid ELSE s.generation := r.generation; s.used := r.used; s.entries := r.entries; status := Ok END; RETURN status END Snapshot;
+PROCEDURE Value*(s: Sample; id: Id; VAR value: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (id.generation = 0) OR (id.generation # s.generation) OR (id.slot < 0) OR (id.slot >= s.used) THEN status := Invalid
+  ELSIF (s.entries[id.slot].serial # id.serial) OR (s.entries[id.slot].kind = HistogramKind) THEN status := Invalid
+  ELSE value := s.entries[id.slot].value; status := Ok END;
+  RETURN status
+END Value;
+PROCEDURE Bucket*(s: Sample; id: Id; index: INTEGER; VAR count: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (id.generation = 0) OR (id.generation # s.generation) OR (id.slot < 0) OR (id.slot >= s.used) THEN status := Invalid
+  ELSIF (s.entries[id.slot].serial # id.serial) OR (s.entries[id.slot].kind # HistogramKind) OR (index < 0) OR (index > s.entries[id.slot].boundCount) THEN status := Invalid
+  ELSE count := s.entries[id.slot].buckets[index]; status := Ok END;
+  RETURN status
+END Bucket;
+PROCEDURE Totals*(s: Sample; id: Id; VAR count, sum: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (id.generation = 0) OR (id.generation # s.generation) OR (id.slot < 0) OR (id.slot >= s.used) THEN status := Invalid
+  ELSIF (s.entries[id.slot].serial # id.serial) OR (s.entries[id.slot].kind # HistogramKind) THEN status := Invalid
+  ELSE count := s.entries[id.slot].observations; sum := s.entries[id.slot].sum; status := Ok END;
+  RETURN status
+END Totals;
+END Metrics.
