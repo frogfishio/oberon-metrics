@@ -1,0 +1,28 @@
+(* Count the answers of a web server, with one counter for each status code. *)
+MODULE Main;
+IMPORT Metrics, Console := IO.Console, Text;
+
+VAR registry: Metrics.Registry; now: Metrics.Sample;
+
+(* The name says which code. Codes are few, so they cannot fill the registry. *)
+PROCEDURE CountAnswer(code: INTEGER);
+VAR answer: Metrics.Instrument; name: BYTES; id: Metrics.Id; i: INTEGER;
+BEGIN
+  answer.kind := Metrics.CounterKind; answer.unit := Metrics.Count;
+  name := Text.Encode("status_" + Text.FromInt(code)); answer.nameLength := LEN(name);
+  FOR i := 0 TO LEN(name) - 1 DO answer.name[i] := name[i] END;
+  ASSERT(Metrics.Register(registry, answer, id) = Metrics.Ok);   (* the same name gives the same counter *)
+  ASSERT(Metrics.Add(registry, id, 1) = Metrics.Ok)
+END CountAnswer;
+
+PROCEDURE main(): INTEGER;
+VAR id: Metrics.Id; value: INTEGER;
+BEGIN
+  ASSERT(Metrics.Init(registry, 32) = Metrics.Ok);
+  CountAnswer(200); CountAnswer(404); CountAnswer(200);
+  ASSERT(Metrics.Counter(registry, "status_200"::bytes, Metrics.Count, id) = Metrics.Ok);
+  ASSERT(Metrics.Snapshot(registry, now) = Metrics.Ok); ASSERT(Metrics.Value(now, id, value) = Metrics.Ok);
+  ASSERT(Console.PrintLine(Text.FromInt(value) + " answers with 200") = 0); ASSERT(value = 2)
+RETURN 0
+END main;
+END Main.

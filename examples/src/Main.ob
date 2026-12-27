@@ -1,0 +1,25 @@
+(* Count requests and see how long they take. *)
+MODULE Main;
+IMPORT Metrics, Console := IO.Console, Text;
+
+PROCEDURE main(): INTEGER;
+VAR registry: Metrics.Registry; requests, times: Metrics.Id; bounds: ARRAY 2 OF INTEGER;
+    now: Metrics.Sample; total: Metrics.Total; count: INTEGER;
+BEGIN
+  ASSERT(Metrics.Init(registry, 32) = Metrics.Ok);
+  ASSERT(Metrics.Counter(registry, "requests_total"::bytes, Metrics.Count, requests) = Metrics.Ok);
+  bounds[0] := 1000000; bounds[1] := 10000000;   (* up to 1 ms, up to 10 ms, longer *)
+  ASSERT(Metrics.Histogram(registry, "request_time"::bytes, Metrics.Nanoseconds, bounds, 2, times) = Metrics.Ok);
+
+  (* While the program works: *)
+  ASSERT(Metrics.Add(registry, requests, 1) = Metrics.Ok);
+  ASSERT(Metrics.Observe(registry, times, 2500000) = Metrics.Ok);
+
+  (* When somebody wants to know: *)
+  ASSERT(Metrics.Snapshot(registry, now) = Metrics.Ok);
+  ASSERT(Metrics.Value(now, requests, count) = Metrics.Ok);
+  ASSERT(Metrics.Totals(now, times, total) = Metrics.Ok);
+  ASSERT(Console.PrintLine(Text.FromInt(count) + " request, " + Text.FromInt(total.sum DIV total.count) + " ns on average") = 0)
+RETURN 0
+END main;
+END Main.

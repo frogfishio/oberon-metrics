@@ -1,0 +1,146 @@
+MODULE Main;
+IMPORT M := Metrics, Math;
+(* Everything that At says, in the order of registration, and the numbers through the Id that it gives. *)
+PROCEDURE Walk;
+VAR r, other: M.Registry; s, never: M.Sample; c, g, h: M.Id; at, kept: M.Instrument; total: M.Total; bounds: ARRAY 2 OF INTEGER; v: INTEGER;
+BEGIN
+  ASSERT(M.Init(r, 5) = M.Ok); ASSERT(M.Snapshot(r, s) = M.Ok);
+  ASSERT(M.Instruments(never) = 0); ASSERT(M.At(never, 0, at) = M.Invalid); ASSERT(M.At(never, -1, at) = M.Invalid);
+  ASSERT(M.At(never, M.MaxInstruments, at) = M.Invalid); ASSERT(M.Value(never, c, v) = M.Invalid);
+  ASSERT(M.Instruments(s) = 0); ASSERT(M.At(s, 0, at) = M.Invalid);
+  bounds[0] := -7; bounds[1] := 9;
+  ASSERT(M.Gauge(r, "level"::bytes, M.Bytes, g) = M.Ok); ASSERT(M.Histogram(r, "times"::bytes, M.Nanoseconds, bounds, 2, h) = M.Ok);
+  ASSERT(M.Snapshot(r, s) = M.Ok);
+  ASSERT(M.Counter(r, "late"::bytes, M.Count, c) = M.Ok); ASSERT(M.Set(r, g, -4) = M.Ok);
+  ASSERT(M.Instruments(s) = 2);   (* not the late one *)
+  ASSERT(M.Set(r, g, 12) = M.Ok); ASSERT(M.Observe(r, h, 5) = M.Ok); ASSERT(M.Snapshot(r, s) = M.Ok); ASSERT(M.Instruments(s) = 3);
+  ASSERT(M.At(s, 0, at) = M.Ok); ASSERT((at.kind = M.GaugeKind) & (at.unit = M.Bytes) & (at.boundCount = 0));
+  ASSERT((at.nameLength = 5) & (at.name[0] = 108) & (at.name[4] = 108) & (at.name[5] = 0));
+  ASSERT(M.Value(s, at.id, v) = M.Ok); ASSERT(v = 12);
+  ASSERT(M.At(s, 1, at) = M.Ok); ASSERT((at.kind = M.HistogramKind) & (at.unit = M.Nanoseconds) & (at.boundCount = 2));
+  ASSERT((at.bounds[0] = -7) & (at.bounds[1] = 9) & (at.name[0] = 116));
+  ASSERT(M.Totals(s, at.id, total) = M.Ok); ASSERT((total.count = 1) & (total.sum = 5));
+  ASSERT(M.At(s, 2, at) = M.Ok); ASSERT((at.kind = M.CounterKind) & (at.unit = M.Count) & (at.nameLength = 4));
+  ASSERT(M.Add(r, at.id, 6) = M.Ok);   (* the Id is good for recording too *)
+  kept := at; ASSERT(M.At(s, 3, at) = M.Invalid); ASSERT(M.At(s, -1, at) = M.Invalid); ASSERT(M.At(s, M.MaxInstruments, at) = M.Invalid);
+  ASSERT(M.At(s, 9223372036854775807, at) = M.Invalid); ASSERT(at.nameLength = kept.nameLength);
+  ASSERT(M.Init(other, 1) = M.Ok); ASSERT(M.Add(other, at.id, 1) = M.Invalid)
+END Walk;
+
+(* Names that the program makes, and what At gave, in another registry. *)
+PROCEDURE Made;
+VAR r, copy, never: M.Registry; s: M.Sample; made, at: M.Instrument; id, same, h: M.Id; bounds: ARRAY 2 OF INTEGER; total: M.Total; i, v: INTEGER;
+BEGIN
+  ASSERT(M.Init(r, 4) = M.Ok);
+  made.kind := M.CounterKind; made.unit := M.Count; made.boundCount := 99;   (* a counter has no bounds *)
+  ASSERT(M.Register(r, made, id) = M.Invalid);   (* without a name *)
+  FOR i := 0 TO M.MaxName - 1 DO made.name[i] := 97 END;
+  made.nameLength := -1; ASSERT(M.Register(r, made, id) = M.Invalid);
+  made.nameLength := M.MaxName + 1; ASSERT(M.Register(r, made, id) = M.Invalid);   (* longer than the array *)
+  made.nameLength := 9223372036854775807; ASSERT(M.Register(r, made, id) = M.Invalid);
+  made.nameLength := M.MaxName; ASSERT(M.Register(r, made, id) = M.Ok); made.nameLength := 2; ASSERT(M.Register(r, made, id) = M.Ok);
+  ASSERT(M.Add(r, id, 5) = M.Ok); ASSERT(M.Counter(r, "aa"::bytes, M.Count, same) = M.Ok); ASSERT(M.Add(r, same, 1) = M.Ok);
+  made.id := same; made.name[2] := 0; ASSERT(M.Register(r, made, same) = M.Ok); ASSERT(M.Add(r, same, 1) = M.Ok);   (* the rest of the array does not count *)
+  ASSERT(M.Snapshot(r, s) = M.Ok); ASSERT(M.Instruments(s) = 2); ASSERT(M.Value(s, id, v) = M.Ok); ASSERT(v = 7);
+  made.kind := M.GaugeKind; ASSERT(M.Register(r, made, id) = M.Conflict);
+  FOR i := -1 TO 300 DO
+    made.kind := i; IF (i < M.CounterKind) OR (i > M.HistogramKind) THEN ASSERT(M.Register(r, made, id) = M.Invalid) END   (* no kind *)
+  END;
+  made.name[0] := 98; made.kind := M.HistogramKind; ASSERT(M.Register(r, made, id) = M.Invalid);   (* 99 bounds *)
+  made.boundCount := -1; ASSERT(M.Register(r, made, id) = M.Invalid);
+  bounds[0] := -7; bounds[1] := 9; ASSERT(M.Histogram(r, "times"::bytes, M.Nanoseconds, bounds, 2, h) = M.Ok);
+  ASSERT(M.Gauge(r, "open"::bytes, M.Bytes, id) = M.Ok);
+  (* A gauge goes up and down. *)
+  ASSERT(M.Change(r, id, 3) = M.Ok); ASSERT(M.Change(r, id, -5) = M.Ok); ASSERT(M.Change(r, h, 1) = M.Invalid); ASSERT(M.Change(r, same, 1) = M.Invalid);
+  ASSERT(M.Snapshot(r, s) = M.Ok); ASSERT(M.Value(s, id, v) = M.Ok); ASSERT(v = -2);   (* up 3 and down 5 *)
+  ASSERT(M.Change(r, id, -9223372036854775807) = M.Overflow); ASSERT(M.Set(r, id, 1) = M.Ok); ASSERT(M.Change(r, id, 9223372036854775807) = M.Overflow);
+  ASSERT(M.Snapshot(r, s) = M.Ok); ASSERT(M.Value(s, id, v) = M.Ok); ASSERT(v = 1);
+  (* Everything once more somewhere else. *)
+  ASSERT(M.Init(copy, 4) = M.Ok);
+  FOR i := 0 TO 3 DO ASSERT(M.At(s, i, at) = M.Ok); ASSERT(M.Register(copy, at, id) = M.Ok); ASSERT(M.Register(never, at, id) = M.Invalid) END;
+  ASSERT(M.Histogram(copy, "times"::bytes, M.Nanoseconds, bounds, 2, h) = M.Ok);   (* the same bounds *)
+  ASSERT(M.Observe(copy, h, 9) = M.Ok); ASSERT(M.Snapshot(copy, s) = M.Ok); ASSERT(M.Instruments(s) = 4);
+  ASSERT(M.Totals(s, h, total) = M.Ok); ASSERT(total.sum = 9);
+  made.kind := M.CounterKind; ASSERT(M.Register(copy, made, id) = M.Full)
+END Made;
+
+PROCEDURE main(): INTEGER;
+VAR generated: ARRAY 8 OF BYTE; longName: ARRAY 64 OF BYTE; tooLong: ARRAY 65 OF BYTE; first: ARRAY 1 OF BYTE; total: M.Total;
+    r, other, fork, limits, full: M.Registry; s, old: M.Sample; c, g, h, x, y, z, hc, hs: M.Id;
+    bounds: ARRAY 2 OF INTEGER; manyBounds: ARRAY 17 OF INTEGER; v, i: INTEGER;
+BEGIN
+  ASSERT(M.Init(r, 5) = M.Ok); ASSERT(M.Counter(r, "requests"::bytes, M.Count, c) = M.Ok);
+  ASSERT(M.Gauge(r, "temperature"::bytes, M.Count, g) = M.Ok);
+  bounds[0] := 1; bounds[1] := 5;
+  ASSERT(M.Histogram(r, "latency"::bytes, M.Nanoseconds, bounds, 2, h) = M.Ok);
+  bounds[0] := 100; bounds[1] := 200;
+  ASSERT(M.Add(r, c, 1) = M.Ok); ASSERT(M.Add(r, c, -1) = M.Invalid);
+  ASSERT(M.Set(r, g, -9) = M.Ok);
+  ASSERT(M.Add(r, g, 1) = M.Invalid); ASSERT(M.Set(r, c, 2) = M.Invalid);
+  ASSERT(M.Observe(r, c, 1) = M.Invalid); ASSERT(M.ObserveWeighted(r, h, 1, 0) = M.Invalid);
+  ASSERT(M.ObserveWeighted(r, h, 1, -1) = M.Invalid);
+  ASSERT(M.Observe(r, h, 0) = M.Ok); ASSERT(M.Observe(r, h, 1) = M.Ok);
+  ASSERT(M.Observe(r, h, 2) = M.Ok); ASSERT(M.Observe(r, h, 5) = M.Ok);
+  ASSERT(M.Observe(r, h, 6) = M.Ok); ASSERT(M.Snapshot(r, old) = M.Ok);
+  ASSERT(M.Bucket(old, h, 0, v) = M.Ok); ASSERT(v = 2);
+  ASSERT(M.Bucket(old, h, 1, v) = M.Ok); ASSERT(v = 2);
+  ASSERT(M.Bucket(old, h, 2, v) = M.Ok); ASSERT(v = 1);
+  ASSERT(M.Totals(old, h, total) = M.Ok); ASSERT((total.count = 5) & (total.sum = 14));
+  ASSERT(M.ObserveWeighted(r, h, 2, 3) = M.Ok); ASSERT(M.Snapshot(r, s) = M.Ok);
+  ASSERT(M.Totals(s, h, total) = M.Ok); ASSERT(total.count = 8); ASSERT(total.sum = 20);
+  ASSERT(M.Totals(old, h, total) = M.Ok); ASSERT((total.count = 5) & (total.sum = 14));
+  v := 99; ASSERT(M.Bucket(s, c, 0, v) = M.Invalid); ASSERT(v = 99);
+  total.count := 77; total.sum := 88; ASSERT(M.Totals(s, g, total) = M.Invalid); ASSERT((total.count = 77) & (total.sum = 88));
+  ASSERT(M.Value(s, g, v) = M.Ok); ASSERT(v = -9);
+  ASSERT(M.Value(s, g, v) = M.Ok); ASSERT(v + 0 = -9);
+  ASSERT(M.Add(r, c, Math.MaxInt) = M.Overflow); ASSERT(M.Snapshot(r, s) = M.Ok); ASSERT(M.Value(s, c, v) = M.Ok); ASSERT(v = 1);
+  ASSERT(M.ObserveWeighted(r, h, Math.MaxInt, 2) = M.Overflow);
+  ASSERT(M.Snapshot(r, s) = M.Ok); ASSERT(M.Totals(s, h, total) = M.Ok); ASSERT((total.count = 8) & (total.sum = 20));
+  ASSERT(M.Init(limits, 2) = M.Ok); bounds[0] := 1;
+  ASSERT(M.Histogram(limits, "count"::bytes, M.Count, bounds, 1, hc) = M.Ok);
+  ASSERT(M.Histogram(limits, "sum"::bytes, M.Count, bounds, 1, hs) = M.Ok);
+  ASSERT(M.ObserveWeighted(limits, hc, 0, Math.MaxInt) = M.Ok);
+  ASSERT(M.Observe(limits, hc, 0) = M.Overflow); ASSERT(M.Snapshot(limits, s) = M.Ok);
+  ASSERT(M.Totals(s, hc, total) = M.Ok); ASSERT((total.count = Math.MaxInt) & (total.sum = 0));
+  ASSERT(M.Bucket(s, hc, 0, v) = M.Ok); ASSERT(v = Math.MaxInt);
+  ASSERT(M.Observe(limits, hs, Math.MaxInt) = M.Ok);
+  ASSERT(M.Observe(limits, hs, 1) = M.Overflow); ASSERT(M.Snapshot(limits, s) = M.Ok);
+  ASSERT(M.Totals(s, hs, total) = M.Ok); ASSERT((total.count = 1) & (total.sum = Math.MaxInt));
+  ASSERT(M.Bucket(s, hs, 0, v) = M.Ok); ASSERT(v = 0);
+  ASSERT(M.Bucket(s, hs, 1, v) = M.Ok); ASSERT(v = 1);
+  ASSERT(M.Counter(r, "requests"::bytes, M.Count, z) = M.Ok); ASSERT(M.Add(r, z, 1) = M.Ok);
+  ASSERT(M.Init(full, M.MaxInstruments) = M.Ok);
+  generated[0] := 109; generated[1] := 101; generated[2] := 116; generated[3] := 114;
+  generated[4] := 105; generated[5] := 99;
+  FOR i := 0 TO 31 DO
+    generated[6] := 48 + i DIV 10; generated[7] := 48 + i MOD 10;
+    ASSERT(M.Counter(full, generated, M.Count, z) = M.Ok)
+  END;
+  ASSERT(M.Counter(full, "overflow"::bytes, M.Count, z) = M.Full);
+  ASSERT(M.Init(other, -1) = M.Invalid); ASSERT(M.Init(other, 33) = M.Invalid);
+  ASSERT(M.Init(other, 5) = M.Ok);
+  FOR i := 0 TO 16 DO manyBounds[i] := i END;
+  ASSERT(M.Histogram(other, "bad"::bytes, M.Count, manyBounds, 17, z) = M.Invalid);
+  ASSERT(M.Histogram(other, "bad"::bytes, M.Count, bounds, -1, z) = M.Invalid);
+  ASSERT(M.Histogram(other, "bad"::bytes, M.Count, bounds, 3, z) = M.Invalid);
+  ASSERT(M.Counter(other, first, M.Count, z) = M.Invalid);
+  FOR i := 0 TO 63 DO longName[i] := 97 END;
+  ASSERT(M.Counter(other, longName, M.Count, z) = M.Ok);
+  FOR i := 0 TO 64 DO tooLong[i] := 97 END;
+  ASSERT(M.Counter(other, tooLong, M.Count, z) = M.Invalid);
+  (* A kind is not a unit. *)
+  FOR i := M.CounterKind TO M.HistogramKind DO ASSERT(M.Gauge(other, "kind"::bytes, i, z) = M.Invalid) END;
+  ASSERT(M.Add(other, c, 1) = M.Invalid);
+  fork := r; ASSERT(M.Counter(r, "left"::bytes, M.Count, x) = M.Ok); ASSERT(M.Counter(fork, "right"::bytes, M.Count, y) = M.Ok);
+  ASSERT(M.Add(fork, x, 1) = M.Invalid); ASSERT(M.Add(r, y, 1) = M.Invalid);
+  ASSERT(M.Snapshot(fork, s) = M.Ok); v := 99; ASSERT(M.Value(s, x, v) = M.Invalid); ASSERT(v = 99);
+  ASSERT(M.Snapshot(r, s) = M.Ok); v := 99; ASSERT(M.Value(s, y, v) = M.Invalid); ASSERT(v = 99);
+  ASSERT(M.Counter(r, "last"::bytes, M.Count, z) = M.Ok); ASSERT(M.Counter(r, "full"::bytes, M.Count, z) = M.Full);
+  ASSERT(M.Counter(r, "requests"::bytes, M.Bytes, z) = M.Conflict);
+  bounds[0] := 3; bounds[1] := 3; ASSERT(M.Histogram(other, "bad"::bytes, M.Count, bounds, 2, z) = M.Invalid);
+  bounds[0] := 4; ASSERT(M.Histogram(other, "bad"::bytes, M.Count, bounds, 2, z) = M.Invalid);
+  ASSERT(M.Init(r, 5) = M.Ok); ASSERT(M.Add(r, c, 1) = M.Invalid);
+  Walk; Made;
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,122 @@
+(* Write all metrics in the text form that Prometheus reads. WriteAll makes the page without a heap, and a web server would send it
+   as the answer to /metrics. *)
+MODULE Main;
+IMPORT Metrics, Buf, Bytes, Console := Host.Console;
+
+VAR page: ARRAY 8192 OF BYTE; used: INTEGER; short: BOOLEAN;   (* the page is too short *)
+    registry: Metrics.Registry; now: Metrics.Sample;
+
+(* Add the part to the page. If it does not fit, nothing more is added, and WriteAll says so. *)
+PROCEDURE PutPart(text: ARRAY OF BYTE; start, count: INTEGER);
+VAR part: Bytes.Range;
+BEGIN part.start := start; part.count := count; short := short OR ~Buf.AppendRange(page, used, text, part)
+END PutPart;
+
+PROCEDURE Put(text: ARRAY OF BYTE);
+BEGIN PutPart(text, 0, LEN(text))
+END Put;
+
+(* Digits from the right. A negative number stays negative, so the smallest one works too. *)
+PROCEDURE PutNumber(value: INTEGER);
+VAR digits: ARRAY 20 OF BYTE; at, digit: INTEGER;
+BEGIN
+  at := LEN(digits);
+  IF value < 0 THEN Put("-"::bytes) ELSE value := -value END;
+  REPEAT
+    digit := (10 - value MOD 10) MOD 10; DEC(at); digits[at] := 48 + digit; value := (value + digit) DIV 10
+  UNTIL value = 0;
+  PutPart(digits, at, LEN(digits) - at)
+END PutNumber;
+
+PROCEDURE PutName(instrument: Metrics.Instrument);
+BEGIN PutPart(instrument.name, 0, instrument.nameLength)
+END PutName;
+
+(* Prometheus allows letters, digits, "_" and ":", and no digit at the start. One wrong name makes it refuse the whole text. So WriteAll leaves
+   such an instrument out and says so in a comment. It does not replace characters, because two names could become the same. *)
+PROCEDURE IsAllowed(instrument: Metrics.Instrument): BOOLEAN;
+VAR i, c: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (instrument.name[0] < 48) OR (instrument.name[0] > 57);
+  FOR i := 0 TO instrument.nameLength - 1 DO
+    c := instrument.name[i];
+    ok := ok & ((c >= 48) & (c <= 58) OR (c >= 65) & (c <= 90) OR (c = 95) OR (c >= 97) & (c <= 122))
+  END
+RETURN ok
+END IsAllowed;
+
+PROCEDURE EndLine;
+BEGIN Put("\n"::bytes)
+END EndLine;
+
+(* Prometheus wants in each bucket everything up to its bound. Here the buckets do not include each other, so add them up. *)
+PROCEDURE WriteHistogram(instrument: Metrics.Instrument);
+VAR i, count, sum: INTEGER; total: Metrics.Total;
+BEGIN
+  FOR i := 0 TO instrument.boundCount DO
+    ASSERT(Metrics.Bucket(now, instrument.id, i, count) = Metrics.Ok); INC(sum, count);
+    PutName(instrument); Put("_bucket{le=\""::bytes);
+    IF i < instrument.boundCount THEN PutNumber(instrument.bounds[i]) ELSE Put("+Inf"::bytes) END;
+    Put("\"} "::bytes); PutNumber(sum); EndLine
+  END;
+  ASSERT(Metrics.Totals(now, instrument.id, total) = Metrics.Ok);
+  PutName(instrument); Put("_sum "::bytes); PutNumber(total.sum); EndLine;
+  PutName(instrument); Put("_count "::bytes); PutNumber(total.count); EndLine
+END WriteHistogram;
+
+PROCEDURE WriteOne(instrument: Metrics.Instrument);
+VAR value: INTEGER;
+BEGIN
+  Put("# TYPE "::bytes); PutName(instrument);
+  CASE instrument.kind OF
+    Metrics.CounterKind: Put(" counter"::bytes)
+  | Metrics.GaugeKind: Put(" gauge"::bytes)
+  | Metrics.HistogramKind: Put(" histogram"::bytes)
+  END;
+  EndLine;
+  IF instrument.kind = Metrics.HistogramKind THEN WriteHistogram(instrument)
+  ELSE
+    ASSERT(Metrics.Value(now, instrument.id, value) = Metrics.Ok);
+    PutName(instrument); Put(" "::bytes); PutNumber(value); EndLine
+  END
+END WriteOne;
+
+(* Make the whole page. FALSE if it is too short: send nothing then, because Prometheus would take a part for everything. *)
+PROCEDURE WriteAll(): BOOLEAN;
+VAR i: INTEGER; instrument: Metrics.Instrument;
+BEGIN
+  used := 0; short := FALSE;
+  ASSERT(Metrics.Snapshot(registry, now) = Metrics.Ok);
+  FOR i := 0 TO Metrics.Instruments(now) - 1 DO
+    ASSERT(Metrics.At(now, i, instrument) = Metrics.Ok);
+    IF IsAllowed(instrument) THEN WriteOne(instrument)
+    ELSE Put("# left out, Prometheus does not allow this name: "::bytes); PutName(instrument); EndLine
+    END
+  END
+RETURN ~short
+END WriteAll;
+
+(* This is all that needs a heap, because the call that prints does. *)
+PROCEDURE Print;
+VAR sent, n: INTEGER;
+BEGIN
+  WHILE sent < used DO ASSERT(Console.WriteSome(1, page, sent, used - sent, n) = 0); INC(sent, n) END
+END Print;
+
+PROCEDURE main(): INTEGER;
+VAR requests, connections, sizes, other: Metrics.Id; bounds: ARRAY 2 OF INTEGER; result: INTEGER;
+BEGIN
+  ASSERT(Metrics.Init(registry, 4) = Metrics.Ok);
+  ASSERT(Metrics.Counter(registry, "requests_total"::bytes, Metrics.Count, requests) = Metrics.Ok);
+  ASSERT(Metrics.Gauge(registry, "connections_change"::bytes, Metrics.Count, connections) = Metrics.Ok);
+  bounds[0] := 100; bounds[1] := 1000;
+  ASSERT(Metrics.Histogram(registry, "request_size_bytes"::bytes, Metrics.Bytes, bounds, 2, sizes) = Metrics.Ok);
+  ASSERT(Metrics.Gauge(registry, "free space"::bytes, Metrics.Bytes, other) = Metrics.Ok);
+
+  ASSERT(Metrics.Add(registry, requests, 10) = Metrics.Ok); ASSERT(Metrics.Change(registry, connections, -3) = Metrics.Ok);
+  ASSERT(Metrics.Observe(registry, sizes, 80) = Metrics.Ok); ASSERT(Metrics.Observe(registry, sizes, 100) = Metrics.Ok);
+  ASSERT(Metrics.Observe(registry, sizes, 700) = Metrics.Ok); ASSERT(Metrics.Observe(registry, sizes, 5000) = Metrics.Ok);
+  IF WriteAll() THEN Print ELSE result := 1 END
+RETURN result
+END main;
+END Main.

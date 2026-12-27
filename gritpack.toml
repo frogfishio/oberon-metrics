@@ -1,0 +1,14 @@
+[package]
+name = "@oberon/metrics"
+version = "1.0.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Counts events and records gauges and histograms in fixed memory, and takes snapshots of them."
+keywords = ["oberon", "oberon-07z", "metrics", "counter", "gauge", "histogram", "monitoring"]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+files = ["src/**", "README.md", "LIMITS.md", "CHANGELOG.md", "LICENSE"]
+
+[dependencies]
+"@oberon/stdlib" = "^1.0.0"
