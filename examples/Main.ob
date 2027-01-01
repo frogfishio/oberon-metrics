@@ -1,12 +1,15 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE Main;
 IMPORT M := Metrics;
 PROCEDURE main(): INTEGER;
-VAR name: ARRAY 14 OF BYTE; registry: M.Registry; snapshot: M.Sample; requests: M.Id; total: INTEGER;
+VAR name: ARRAY 14 OF BYTE; registry: M.Registry; snapshot: M.Sample; requests: M.Id; text: ARRAY 15 OF CHAR; total, i: INTEGER;
 BEGIN
-  name[0] := 114; name[1] := 101; name[2] := 113; name[3] := 117; name[4] := 101; name[5] := 115; name[6] := 116; name[7] := 115; name[8] := 95; name[9] := 116; name[10] := 111; name[11] := 116; name[12] := 97; name[13] := 108; 
+  text := "requests_total"; FOR i := 0 TO 13 DO name[i] := ORD(text[i]) END;
   ASSERT(M.Init(registry, 32) = M.Ok);
   ASSERT(M.Counter(registry, name, 14, M.Count, requests) = M.Ok);
   ASSERT(M.Add(registry, requests, 1) = M.Ok);
+  ASSERT(M.Add(registry, requests, -1) = M.Invalid);
   ASSERT(M.Snapshot(registry, snapshot) = M.Ok);
   ASSERT(M.Value(snapshot, requests, total) = M.Ok);
   ASSERT(total = 1);

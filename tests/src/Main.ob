@@ -1,21 +1,89 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE Main;
 IMPORT M := Metrics, Math;
+PROCEDURE CapacityRefusals;
+VAR r: M.State; entries: ARRAY 2 OF M.Instrument; names: ARRAY 2 OF BYTE; shortNames: ARRAY 1 OF BYTE;
+    limits: ARRAY 1 OF INTEGER; buckets: ARRAY 3 OF INTEGER; shortBuckets: ARRAY 1 OF INTEGER;
+    name: ARRAY 2 OF BYTE; bounds: ARRAY 2 OF INTEGER; id: M.Id;
+BEGIN
+  name[0] := 97; name[1] := 98; bounds[0] := 1; bounds[1] := 2;
+  ASSERT(M.InitWith(r, entries, shortNames, limits, buckets) = M.Ok);
+  ASSERT(M.CounterWith(r, entries, shortNames, limits, buckets, name, 2, M.Count, id) = M.Full);
+  ASSERT(M.CounterWith(r, entries, shortNames, limits, buckets, name, 1, M.Count, id) = M.Ok);
+  ASSERT(M.AddWith(r, entries, id, 1) = M.Ok);
+  ASSERT(M.InitWith(r, entries, names, limits, buckets) = M.Ok);
+  ASSERT(M.HistogramWith(r, entries, names, limits, buckets, name, 2, M.Count, bounds, 2, id) = M.Full);
+  ASSERT(M.HistogramWith(r, entries, names, limits, buckets, name, 2, M.Count, bounds, 1, id) = M.Ok);
+  ASSERT(M.InitWith(r, entries, names, limits, shortBuckets) = M.Ok);
+  ASSERT(M.HistogramWith(r, entries, names, limits, shortBuckets, name, 2, M.Count, bounds, 1, id) = M.Full);
+  ASSERT(M.CounterWith(r, entries, names, limits, shortBuckets, name, 2, M.Count, id) = M.Ok)
+END CapacityRefusals;
+
+PROCEDURE CallerStorage;
+VAR r, fork: M.State; snap: M.SnapshotState;
+    entries, snapshot, branch: ARRAY 40 OF M.Instrument; shortEntries: ARRAY 39 OF M.Instrument;
+    names, branchNames: ARRAY 147 OF BYTE; shortNames: ARRAY 146 OF BYTE;
+    limits, branchLimits: ARRAY 17 OF INTEGER; buckets, branchBuckets, snapshotBuckets: ARRAY 18 OF INTEGER;
+    shortBuckets: ARRAY 17 OF INTEGER; bounds: ARRAY 18 OF INTEGER; name: ARRAY 70 OF BYTE;
+    c, g, h, x, y, old: M.Id; i, n, sum, v: INTEGER;
+BEGIN
+  ASSERT(M.InitWith(r, entries, names, limits, buckets) = M.Ok);
+  FOR i := 0 TO 37 DO
+    name[0] := 48+i DIV 10; name[1] := 48+i MOD 10;
+    ASSERT(M.CounterWith(r, entries, names, limits, buckets, name, 2, M.Count, c) = M.Ok)
+  END;
+  name[0] := 71; ASSERT(M.GaugeWith(r, entries, names, limits, buckets, name, 1, M.Bytes, g) = M.Ok);
+  FOR i := 0 TO 69 DO name[i] := 120 END;
+  FOR i := 0 TO 17 DO bounds[i] := i END;
+  ASSERT(M.HistogramWith(r, entries, names, limits, buckets, name, 70, M.Count, bounds, 17, h) = M.Ok);
+  ASSERT(M.HistogramWith(r, entries, names, limits, buckets, name, 70, M.Count, bounds, 18, x) = M.Conflict);
+  ASSERT(M.HistogramWith(r, entries, shortNames, limits, buckets, name, 70, M.Count, bounds, 17, x) = M.Invalid);
+  name[0] := 90; ASSERT(M.CounterWith(r, entries, names, limits, buckets, name, 1, M.Count, x) = M.Full);
+  ASSERT(M.AddWith(r, entries, c, 3) = M.Ok); ASSERT(M.AddWith(r, entries, c, -1) = M.Invalid);
+  ASSERT(M.SetWith(r, entries, g, -9) = M.Ok);
+  ASSERT(M.ObserveWeightedWith(r, entries, limits, buckets, h, 16, 2) = M.Ok);
+  ASSERT(M.ObserveWith(r, entries, limits, buckets, h, 18) = M.Ok);
+  ASSERT(M.SnapshotWith(r, entries, buckets, snap, snapshot, snapshotBuckets) = M.Ok);
+  ASSERT(M.ValueWith(snap, snapshot, c, v) = M.Ok); ASSERT(v = 3);
+  ASSERT(M.ValueWith(snap, snapshot, g, v) = M.Ok); ASSERT(v = -9);
+  ASSERT(M.BucketWith(snap, snapshot, snapshotBuckets, h, 16, v) = M.Ok); ASSERT(v = 2);
+  ASSERT(M.TotalsWith(snap, snapshot, h, n, sum) = M.Ok); ASSERT((n = 3) & (sum = 50));
+  ASSERT(M.ObserveWith(r, entries, limits, buckets, h, 1) = M.Ok);
+  ASSERT(M.SnapshotWith(r, entries, buckets, snap, shortEntries, snapshotBuckets) = M.Full);
+  ASSERT(M.SnapshotWith(r, entries, buckets, snap, snapshot, shortBuckets) = M.Full);
+  ASSERT(M.TotalsWith(snap, snapshot, h, n, sum) = M.Ok); ASSERT((n = 3) & (sum = 50));
+  ASSERT(M.BucketWith(snap, snapshot, shortBuckets, h, 16, v) = M.Invalid);
+  ASSERT(M.ObserveWeightedWith(r, entries, limits, shortBuckets, h, 0, 1) = M.Invalid);
+  ASSERT(M.ObserveWeightedWith(r, entries, limits, buckets, h, 1, Math.MaxInt) = M.Overflow);
+  ASSERT(M.SnapshotWith(r, entries, buckets, snap, snapshot, snapshotBuckets) = M.Ok);
+  ASSERT(M.TotalsWith(snap, snapshot, h, n, sum) = M.Ok); ASSERT((n = 4) & (sum = 51));
+  old := h;
+  ASSERT(M.InitWith(r, entries, names, limits, buckets) = M.Ok);
+  ASSERT(M.AddWith(r, entries, old, 1) = M.Invalid);
+  name[0] := 65; ASSERT(M.CounterWith(r, entries, names, limits, buckets, name, 1, M.Count, c) = M.Ok);
+  fork := r; branch := entries; branchNames := names; branchLimits := limits; branchBuckets := buckets;
+  name[0] := 66; ASSERT(M.CounterWith(r, entries, names, limits, buckets, name, 1, M.Count, x) = M.Ok);
+  name[0] := 67; ASSERT(M.CounterWith(fork, branch, branchNames, branchLimits, branchBuckets, name, 1, M.Count, y) = M.Ok);
+  ASSERT(M.AddWith(fork, branch, x, 1) = M.Invalid); ASSERT(M.AddWith(r, entries, y, 1) = M.Invalid)
+END CallerStorage;
+
 PROCEDURE main(): INTEGER;
 VAR namebad, namecount, namefull, namelast, namelatency, nameleft, nameoverflow, namerequests, nameright, namesum, nametemperature: ARRAY 64 OF BYTE; generated: ARRAY 8 OF BYTE; longName: ARRAY 64 OF BYTE;
     r, other, fork, limits, full: M.Registry; s, old: M.Sample; c, g, h, x, y, z, hc, hs: M.Id;
-    bounds: ARRAY 2 OF INTEGER; manyBounds: ARRAY 17 OF INTEGER; v, count, sum, i: INTEGER;
+    bounds: ARRAY 2 OF INTEGER; manyBounds: ARRAY 17 OF INTEGER; text: ARRAY 16 OF CHAR; v, count, sum, i: INTEGER;
 BEGIN
-  namebad[0] := 98; namebad[1] := 97; namebad[2] := 100;
-  namecount[0] := 99; namecount[1] := 111; namecount[2] := 117; namecount[3] := 110; namecount[4] := 116;
-  namefull[0] := 102; namefull[1] := 117; namefull[2] := 108; namefull[3] := 108;
-  namelast[0] := 108; namelast[1] := 97; namelast[2] := 115; namelast[3] := 116;
-  namelatency[0] := 108; namelatency[1] := 97; namelatency[2] := 116; namelatency[3] := 101; namelatency[4] := 110; namelatency[5] := 99; namelatency[6] := 121;
-  nameleft[0] := 108; nameleft[1] := 101; nameleft[2] := 102; nameleft[3] := 116;
-  nameoverflow[0] := 111; nameoverflow[1] := 118; nameoverflow[2] := 101; nameoverflow[3] := 114; nameoverflow[4] := 102; nameoverflow[5] := 108; nameoverflow[6] := 111; nameoverflow[7] := 119;
-  namerequests[0] := 114; namerequests[1] := 101; namerequests[2] := 113; namerequests[3] := 117; namerequests[4] := 101; namerequests[5] := 115; namerequests[6] := 116; namerequests[7] := 115;
-  nameright[0] := 114; nameright[1] := 105; nameright[2] := 103; nameright[3] := 104; nameright[4] := 116;
-  namesum[0] := 115; namesum[1] := 117; namesum[2] := 109;
-  nametemperature[0] := 116; nametemperature[1] := 101; nametemperature[2] := 109; nametemperature[3] := 112; nametemperature[4] := 101; nametemperature[5] := 114; nametemperature[6] := 97; nametemperature[7] := 116; nametemperature[8] := 117; nametemperature[9] := 114; nametemperature[10] := 101;
+  text := "bad"; FOR i := 0 TO 2 DO namebad[i] := ORD(text[i]) END;
+  text := "count"; FOR i := 0 TO 4 DO namecount[i] := ORD(text[i]) END;
+  text := "full"; FOR i := 0 TO 3 DO namefull[i] := ORD(text[i]) END;
+  text := "last"; FOR i := 0 TO 3 DO namelast[i] := ORD(text[i]) END;
+  text := "latency"; FOR i := 0 TO 6 DO namelatency[i] := ORD(text[i]) END;
+  text := "left"; FOR i := 0 TO 3 DO nameleft[i] := ORD(text[i]) END;
+  text := "overflow"; FOR i := 0 TO 7 DO nameoverflow[i] := ORD(text[i]) END;
+  text := "requests"; FOR i := 0 TO 7 DO namerequests[i] := ORD(text[i]) END;
+  text := "right"; FOR i := 0 TO 4 DO nameright[i] := ORD(text[i]) END;
+  text := "sum"; FOR i := 0 TO 2 DO namesum[i] := ORD(text[i]) END;
+  text := "temperature"; FOR i := 0 TO 10 DO nametemperature[i] := ORD(text[i]) END;
   ASSERT(M.Init(r, 5) = M.Ok); ASSERT(M.Counter(r, namerequests, 8, M.Count, c) = M.Ok);
   ASSERT(M.Gauge(r, nametemperature, 11, M.Count, g) = M.Ok);
   bounds[0] := 1; bounds[1] := 5;
@@ -57,8 +125,7 @@ BEGIN
   ASSERT(M.Bucket(s, hs, 1, v) = M.Ok); ASSERT(v = 1);
   ASSERT(M.Counter(r, namerequests, 8, M.Count, z) = M.Ok); ASSERT(M.Add(r, z, 1) = M.Ok);
   ASSERT(M.Init(full, M.MaxInstruments) = M.Ok);
-  generated[0] := 109; generated[1] := 101; generated[2] := 116; generated[3] := 114;
-  generated[4] := 105; generated[5] := 99;
+  text := "metric"; FOR i := 0 TO 5 DO generated[i] := ORD(text[i]) END;
   FOR i := 0 TO 31 DO
     generated[6] := 48 + i DIV 10; generated[7] := 48 + i MOD 10;
     ASSERT(M.Counter(full, generated, 8, M.Count, z) = M.Ok)
@@ -85,6 +152,7 @@ BEGIN
   ASSERT(M.Counter(r, namerequests, 8, M.Bytes, z) = M.Conflict);
   bounds[0] := 3; bounds[1] := 3; ASSERT(M.Histogram(other, namebad, 3, M.Count, bounds, 2, z) = M.Invalid);
   ASSERT(M.Init(r, 5) = M.Ok); ASSERT(M.Add(r, c, 1) = M.Invalid);
+  CallerStorage; CapacityRefusals;
   RETURN 0
 END main;
 END Main.

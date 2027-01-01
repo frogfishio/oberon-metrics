@@ -1,62 +1,124 @@
-# Metrics
+# Metrics for Oberon
 
-Bounded, single-owner counters, signed gauges and weighted histograms. Registry
-copies fork the same lineage; independently initialized registries reject each
-other's IDs. Recording performs no allocation. Registration copies names and
-histogram boundaries; snapshots retain independent values. Callers choose count,
-bytes or integer nanoseconds. Overflow rejects the entire update. Histogram
-buckets are disjoint, with the last bucket above the final boundary.
+Metrics provides unlabeled counters, gauges and weighted histograms with
+caller-owned storage and independent snapshots. It performs no I/O, background
+work or heap allocation. A registry and the module-wide generation and serial
+counters are single-owner: serialize all operations, including initialization
+and registration across different registries.
+
+## Getting started
+
+```sh
+curl -fsSL https://get.gritpack.org/install/gritpack | sh
+export PATH="$HOME/.frogfish/gritpack/bin:$PATH"
+gritpack install oberon
+oberon new demo
+cd demo
+gritpack add @oberon/metrics '=0.1.0'
+gritpack add @oberon/stdlib '=1.0.0'
+```
+
+Put this in `src/main.ob`:
 
 ```oberon
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE Main;
-IMPORT M := Metrics;
+IMPORT M := Metrics, IO, Console := IO.Console, Text;
 PROCEDURE main(): INTEGER;
-VAR name: ARRAY 14 OF BYTE; registry: M.Registry; snapshot: M.Sample; requests: M.Id; total: INTEGER;
+VAR r: M.State; sample: M.SnapshotState; id: M.Id;
+    entries, copy: ARRAY 1 OF M.Instrument; names, key: ARRAY 14 OF BYTE;
+    limits, buckets, copyBuckets: ARRAY 1 OF INTEGER;
+    name: ARRAY 15 OF CHAR; i, total: INTEGER;
 BEGIN
-  name[0] := 114; name[1] := 101; name[2] := 113; name[3] := 117; name[4] := 101; name[5] := 115; name[6] := 116; name[7] := 115; name[8] := 95; name[9] := 116; name[10] := 111; name[11] := 116; name[12] := 97; name[13] := 108; 
-  ASSERT(M.Init(registry, 32) = M.Ok);
-  ASSERT(M.Counter(registry, name, 14, M.Count, requests) = M.Ok);
-  ASSERT(M.Add(registry, requests, 1) = M.Ok);
-  ASSERT(M.Snapshot(registry, snapshot) = M.Ok);
-  ASSERT(M.Value(snapshot, requests, total) = M.Ok);
-  ASSERT(total = 1);
-  RETURN 0
-END main;
+  name := "requests_total";
+  FOR i := 0 TO 13 DO key[i] := ORD(name[i]) END;
+  ASSERT(M.InitWith(r, entries, names, limits, buckets) = M.Ok);
+  ASSERT(M.CounterWith(r, entries, names, limits, buckets, key, 14, M.Count, id) = M.Ok);
+  ASSERT(M.AddWith(r, entries, id, 1) = M.Ok);
+  ASSERT(M.SnapshotWith(r, entries, buckets, sample, copy, copyBuckets) = M.Ok);
+  ASSERT(M.ValueWith(sample, copy, id, total) = M.Ok);
+  ASSERT(Console.PrintLine(Text.FromInt(total)) = IO.Ok)
+RETURN 0 END main;
 END Main.
 ```
 
-Run `bosun check` to pack; use `bosun test compiler="$C" scratch="$W" stdlib="$L" suite=self profile=heap-free` with an existing empty scratch directory. Use `bosun mutate` with compiler, scratch, stdlib, profile and fault arguments for negative controls; it has no suite argument. The package requires `@oberon/stdlib =1.0.0`.
+`oberon run` prints:
 
-Install the package with:
-
-```sh
-gritpack add @oberon/metrics '=0.1.0'
+```text
+1
 ```
 
-Each registry holds at most 32 instruments; names are printable ASCII byte prefixes of length 1 to 64
-and a histogram has at most 16 strictly increasing boundaries. Units are
-`Count`, `Bytes`, and `Nanoseconds`. The caller selects a unit at registration;
-reusing a name with a different kind, unit, or bounds is a conflict.
+## Caller-owned storage
 
-The registry and module-level ID serials require a single owner; callers must
-serialize access. Every successful initialization starts a new lineage, and each
-new instrument receives a distinct serial. Copying a registry forks its lineage
-and preserves existing IDs; registrations made independently in the two forks
-receive distinct IDs even when they occupy the same slot. Snapshots preserve the
-IDs and values present at capture time.
+`State`, `Instrument`, `SnapshotState` and `Id` are opaque records.
+`InitWith(state, entries, names, limits, buckets)` binds arrays of instruments,
+name bytes, histogram bounds and bucket counts. Their lengths set the available
+capacity. Retain the same arrays and contents while the state is in use; a
+same-sized replacement cannot be detected. Keep the storage arrays, input
+names and bounds, and output snapshot arrays disjoint. Do not mutate opaque
+entries or backing storage except through the library. Reinitializing assigns a
+new generation and invalidates old IDs. A zero-sized array is allowed, but may
+leave no capacity for registration.
 
-`ObserveWeighted` requires a positive integer weight. It adds that weight to
-one disjoint bucket and the observation count, and adds value times weight to
-the sum. The weighted product itself must fit in INTEGER. Counters accept only nonnegative increments; gauges can be signed.
-Overflow leaves the affected values unchanged.
+`CounterWith` and `GaugeWith` take the state, the four arrays, a name byte
+array, its length, a unit and a destination ID. `HistogramWith` additionally
+takes an array of strictly increasing integer bounds and its count before the
+ID. A name must be nonempty printable ASCII. `Count`, `Bytes` and `Nanoseconds`
+are the supported units. Repeating an identical registration returns the same
+ID; different kind, unit or bounds for a name returns `Conflict`. `Full` means
+an array lacks capacity, `Invalid` indicates invalid input or mismatched array
+lengths, and `Overflow` indicates exhausted generation or serial identity.
+Failure preserves the ID and the registry. The supplied name and bounds are
+copied; they may be reused after registration.
 
-For a local build, use separate existing empty scratch directories for each run:
+`AddWith(state, entries, id, amount)` adds a nonnegative counter increment;
+`SetWith` sets a signed gauge. `ObserveWith(state, entries, limits, buckets, id,
+value)` adds one histogram observation; `ObserveWeightedWith` takes an additional
+positive weight. Bounds describe disjoint inclusive buckets: with bounds 1 and
+5 they are values at most 1, values greater than 1 and at most 5, and values
+greater than 5. Count, sum, products and buckets use checked signed arithmetic;
+`Overflow` leaves all affected values unchanged. Wrong-kind, stale, or divergent
+fork IDs and mismatched backing lengths return `Invalid`.
+
+`SnapshotWith(state, entries, buckets, snapshot, snapshotEntries,
+snapshotBuckets)` copies the used entries and bucket counts. If either output
+array is short it returns `Full` and changes neither output nor snapshot. The
+arrays must remain disjoint and stable for the snapshot's lifetime. `ValueWith`,
+`BucketWith` and `TotalsWith` read the copy; a failed read leaves its output
+unchanged. Later registry updates do not change an existing snapshot.
+
+Copying a State and all four backing arrays creates a fork in the same lineage;
+existing IDs apply to both copies. Registrations on divergent forks get distinct
+module-wide serials, so a new ID from one fork is rejected by the other. A
+state copy sharing writable arrays is not an independent fork.
+
+## Compatibility API and limits
+
+`Registry`, `Sample`, `Init`, `Counter`, `Gauge`, `Histogram`, `Add`, `Set`,
+`Observe`, `ObserveWeighted`, `Snapshot`, `Value`, `Bucket` and `Totals` retain
+the original fixed-storage API. `MaxInstruments`, `MaxName` and `MaxBounds`
+are 32 instruments, 64 name bytes and 16 bounds, respectively. `CounterKind`,
+`GaugeKind` and `HistogramKind` identify instrument types internally. See
+[LIMITS.md](LIMITS.md) for retained interface and name restrictions. Registration
+scans existing names and snapshot copies used entries and buckets.
+
+## Running the tests
 
 ```sh
-bosun check
-bosun test compiler="$C" scratch="$W" stdlib="$L" suite=self profile=heap-free
-bosun mutate compiler="$C" scratch="$W" stdlib="$L" profile=debug fault=boundary
+git clone https://github.com/frogfishio/oberon-metrics
+cd oberon-metrics
+gritpack sync
+oberon run --member tests
 ```
 
-Other profiles are `debug` and `optimized`; use `suite=demo` for the example.
-Mutation faults are `boundary`, `negative`, `serial`, `gauge`, `weighted-sum`, and the `wrong` oracle.
+Success exits zero without output. `examples/Main.ob` is an additional silent
+heap-free compatibility client.
+
+## Learn more
+
+[oberonlang.org](https://oberonlang.org) documents the language.
+
+## Licence
+
+MIT, copyright Alexander R. Croft, published by Frogfish LLC. See [LICENSE](LICENSE).

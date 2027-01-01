@@ -1,0 +1,20 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+MODULE Main;
+IMPORT M := Metrics, IO, Console := IO.Console, Text;
+PROCEDURE main(): INTEGER;
+VAR r: M.State; sample: M.SnapshotState; id: M.Id;
+    entries, copy: ARRAY 1 OF M.Instrument; names, key: ARRAY 14 OF BYTE;
+    limits, buckets, copyBuckets: ARRAY 1 OF INTEGER;
+    name: ARRAY 15 OF CHAR; i, total: INTEGER;
+BEGIN
+  name := "requests_total";
+  FOR i := 0 TO 13 DO key[i] := ORD(name[i]) END;
+  ASSERT(M.InitWith(r, entries, names, limits, buckets) = M.Ok);
+  ASSERT(M.CounterWith(r, entries, names, limits, buckets, key, 14, M.Count, id) = M.Ok);
+  ASSERT(M.AddWith(r, entries, id, 1) = M.Ok);
+  ASSERT(M.SnapshotWith(r, entries, buckets, sample, copy, copyBuckets) = M.Ok);
+  ASSERT(M.ValueWith(sample, copy, id, total) = M.Ok);
+  ASSERT(Console.PrintLine(Text.FromInt(total)) = IO.Ok)
+RETURN 0 END main;
+END Main.

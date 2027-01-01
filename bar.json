@@ -5,7 +5,8 @@
       "id": "COUNTER",
       "statement": "Counters reject negative increments without mutation.",
       "clients": [
-        "self"
+        "self",
+        "demo"
       ],
       "faults": [
         "negative"
@@ -41,12 +42,34 @@
       "faults": [
         "gauge"
       ]
+    },
+    {
+      "id": "STORAGE",
+      "statement": "Caller-owned arrays set capacities; independent snapshots and IDs remain valid across updates, refusal and forks.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "caller-capacity",
+        "caller-serial",
+        "caller-snapshot"
+      ]
     }
   ],
   "clients": [
     {
       "id": "self",
       "package": "tests",
+      "profiles": [
+        "debug",
+        "optimized",
+        "heap-free"
+      ]
+    },
+    {
+      "id": "demo",
+      "package": "tests",
+      "main": "examples/Main.ob",
       "profiles": [
         "debug",
         "optimized",
@@ -59,8 +82,8 @@
       "id": "negative",
       "file": "src/Metrics.ob",
       "client": "self",
-      "old": "amount < 0",
-      "new": "amount < -1",
+      "old": "IF ~Valid(r, id, CounterKind) OR (amount < 0) THEN status := Invalid",
+      "new": "IF ~Valid(r, id, CounterKind) OR (amount < -1) THEN status := Invalid",
       "caught": {
         "at": "ASSERT(M.Add(r, c, -1) = M.Invalid)"
       }
@@ -104,11 +127,41 @@
       "caught": {
         "at": "ASSERT(sum = 20)"
       }
+    },
+    {
+      "id": "caller-capacity",
+      "file": "src/Metrics.ob",
+      "client": "self",
+      "old": "(n > r.nameCap-r.nameUsed)",
+      "new": "(n >= r.nameCap-r.nameUsed)",
+      "caught": {
+        "at": "ASSERT(M.HistogramWith(r, entries, names, limits, buckets, name, 70, M.Count, bounds, 17, h) = M.Ok)"
+      }
+    },
+    {
+      "id": "caller-serial",
+      "file": "src/Metrics.ob",
+      "client": "self",
+      "old": "(entries[id.slot].serial = id.serial)",
+      "new": "TRUE",
+      "caught": {
+        "at": "ASSERT(M.AddWith(fork, branch, x, 1) = M.Invalid)"
+      }
+    },
+    {
+      "id": "caller-snapshot",
+      "file": "src/Metrics.ob",
+      "client": "self",
+      "old": "next.generation := r.generation; next.used := r.used; next.bucketsUsed := r.bucketsUsed",
+      "new": "next.generation := 0; next.used := r.used; next.bucketsUsed := r.bucketsUsed",
+      "caught": {
+        "at": "ASSERT(M.ValueWith(snap, snapshot, c, v) = M.Ok)"
+      }
     }
   ],
   "example": {
     "package": "examples",
-    "main": "examples/Main.ob",
-    "profile": "heap-free"
+    "main": "examples/src/Main.ob",
+    "profile": "optimized"
   }
 }
